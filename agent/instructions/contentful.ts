@@ -32,10 +32,10 @@ const websiteInstructions = (): string => {
 };
 
 /**
- * Adds Contentful configuration and supported website URL patterns to the conversation.
+ * Adds Contentful configuration and supported website URL patterns at each turn.
  *
- * @returns User-role instructions with the configured spaces, environment, locale, and website URL patterns.
- * @remarks eve resolves dynamic instructions before each model call, so the model uses current deployment values. As a user-role instruction, it joins the conversation history once and again only when its content changes or a clear or compaction removes it.
+ * @returns Current deployment configuration as user-role instructions.
+ * @remarks Configuration is resolved before model calls so the model can use current deployment values.
  */
 export default defineDynamic(() =>
   defineInstructions({

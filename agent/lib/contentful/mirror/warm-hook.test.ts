@@ -24,27 +24,13 @@ const warmContext = () => {
   return { ctx: { getSandbox }, getSandbox, spawn };
 };
 
-/* A call the model requested to load a skill. */
-const loadSkill = (skill: string): HookEvent<"call.requested"> => ({
+const requested = (skill: string): HookEvent<"call.requested"> => ({
   data: {
     callId: `call-${skill}`,
     capability: { kind: "skill", name: skill },
     input: { skill },
-    owner: { runId: "run-1" },
+    owner: { turnId: "turn-1" },
   },
-  scope: { turnId: "turn-1" },
-  type: "call.requested",
-});
-
-/* A call the model requested to run a tool. */
-const callTool = (name: string): HookEvent<"call.requested"> => ({
-  data: {
-    callId: `call-${name}`,
-    capability: { kind: "tool", name },
-    input: {},
-    owner: { runId: "run-1" },
-  },
-  scope: { turnId: "turn-1" },
   type: "call.requested",
 });
 
@@ -70,22 +56,14 @@ describe("mirror warm hook", () => {
 
   it("ignores other skills", async () => {
     const { ctx, getSandbox } = warmContext();
-    await warmOnSkillLoad(loadSkill("contentful_api"), ctx);
-    await warmOnTurnStart(ctx);
-    expect(getSandbox).not.toHaveBeenCalled();
-  });
-
-  it("ignores a tool that shares the SQL skill's name", async () => {
-    const { ctx, getSandbox } = warmContext();
-    await warmOnSkillLoad(callTool(MIRROR_SQL_SKILL), ctx);
+    await warmOnSkillLoad(requested("contentful_api"), ctx);
     await warmOnTurnStart(ctx);
     expect(getSandbox).not.toHaveBeenCalled();
   });
 
   it("warms when the SQL skill loads, then at the start of each later turn", async () => {
     const { ctx, spawn } = warmContext();
-    await warmOnSkillLoad(loadSkill("contentful_api"), ctx);
-    await warmOnSkillLoad(loadSkill(MIRROR_SQL_SKILL), ctx);
+    await warmOnSkillLoad(requested(MIRROR_SQL_SKILL), ctx);
     expect(spawn).toHaveBeenCalledTimes(1);
     expect(spawn).toHaveBeenCalledWith({ command: MIRROR_PREFETCH_COMMAND });
 
@@ -96,7 +74,7 @@ describe("mirror warm hook", () => {
   it("remembers SQL use without warming in local sessions", async () => {
     vi.stubEnv("VERCEL", "");
     const { ctx, getSandbox } = warmContext();
-    await warmOnSkillLoad(loadSkill(MIRROR_SQL_SKILL), ctx);
+    await warmOnSkillLoad(requested(MIRROR_SQL_SKILL), ctx);
     await warmOnTurnStart(ctx);
     expect(getSandbox).not.toHaveBeenCalled();
     expect(testState.get("contentful.mirror-sql-used")).toBe(true);

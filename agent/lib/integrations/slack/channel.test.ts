@@ -12,7 +12,6 @@ import { inboundContext, slackAuthor, slackMessage } from "../../testing/slack";
 import {
   createSlackInboundHandlers,
   handleExplicitInvocation,
-  ignoreMessageEdit,
   selectInboundHandlers,
 } from "./channel";
 
@@ -23,15 +22,10 @@ const MESSAGE_TS = "100.2";
 const userAuth = slackAuth({ channelId: "C123", threadTs: THREAD_TS });
 const identityContext = expect.stringContaining("Slack identities for message");
 
-const accepted = (auth: SessionAuthContext) => ({
+const accepted = (auth: SessionAuthContext, explicit = false) => ({
   auth,
   context: [identityContext],
-});
-
-/* An explicit invocation also passes an empty history, so eve keeps earlier replies in its transcript. */
-const invoked = (auth: SessionAuthContext) => ({
-  ...accepted(auth),
-  history: [],
+  ...(explicit && { history: [] }),
 });
 
 const context = (
@@ -103,11 +97,6 @@ const workflowPost = message({
 });
 
 describe("handleExplicitInvocation", () => {
-  it("keeps earlier thread replies in eve's transcript for a person's mention", async () => {
-    const result = await handleExplicitInvocation(inboundContext(), message());
-    expect(result).toStrictEqual({ auth: userAuth, history: [] });
-  });
-
   it("drops the agent's own messages", async () => {
     const result = await handleExplicitInvocation(
       inboundContext(),
@@ -205,6 +194,7 @@ describe("createSlackInboundHandlers", () => {
       const original = structuredClone(incoming);
       const result = await config[hook]?.(context(true, ["U123"]), incoming);
       expect(result?.auth).toStrictEqual(userAuth);
+      expect(result?.history).toEqual(hook === "onMessage" ? undefined : []);
       expect(result?.context?.[0]).toContain(
         'Sender: "Resolved name" (<@U123>)'
       );
@@ -227,12 +217,12 @@ describe("createSlackInboundHandlers", () => {
     });
     await expect(
       config.onAppMention?.(context(false), workflowBot)
-    ).resolves.toStrictEqual(invoked(workflowServiceAuth));
+    ).resolves.toStrictEqual(accepted(workflowServiceAuth, true));
 
     // A mention delivered as an ordinary message event is also explicit.
     const ctx = inboundContext({ mentioned: true });
     await expect(config.onMessage?.(ctx, workflowBot)).resolves.toStrictEqual(
-      invoked(workflowServiceAuth)
+      accepted(workflowServiceAuth, true)
     );
     expect(ctx.isSubscribed).not.toHaveBeenCalled();
   });
@@ -399,7 +389,7 @@ describe("createSlackInboundHandlers", () => {
       });
       await expect(
         config.onMessage?.(rootContext(), rootMessage())
-      ).resolves.toStrictEqual(invoked(rootAuth));
+      ).resolves.toStrictEqual(accepted(rootAuth, true));
       await expect(
         config.onMessage?.(context(true, ["U123"]), message())
       ).resolves.toBeNull();
@@ -416,16 +406,10 @@ describe("createSlackInboundHandlers", () => {
           thread: { listParticipants: () => Promise.resolve(["U123", "U456"]) },
         });
         await expect(config[hook]?.(ctx, rootMessage())).resolves.toStrictEqual(
-          invoked(userAuth)
+          accepted(userAuth, true)
         );
         expect(ctx.isSubscribed).not.toHaveBeenCalled();
       }
     );
-  });
-});
-
-describe("ignoreMessageEdit", () => {
-  it("drops every edit so it never starts another turn", () => {
-    expect(ignoreMessageEdit()).toBeNull();
   });
 });
