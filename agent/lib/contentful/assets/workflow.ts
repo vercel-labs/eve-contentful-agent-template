@@ -148,15 +148,17 @@ const verifyCreationAssetMetadata = (
   localeContext?: LocaleContext
 ): JsonObject => {
   const file = raw.fields?.file?.[contentLocale(localeContext)];
-  if (!(
-    file &&
-    isObject(file) &&
-    "fileName" in file &&
-    file.fileName === expected.fileName &&
-    "contentType" in file &&
-    file.contentType === expected.contentType &&
-    readString(raw.fields, "title", localeContext) === expected.title
-  )) {
+  if (
+    !(
+      file &&
+      isObject(file) &&
+      "fileName" in file &&
+      file.fileName === expected.fileName &&
+      "contentType" in file &&
+      file.contentType === expected.contentType &&
+      readString(raw.fields, "title", localeContext) === expected.title
+    )
+  ) {
     throw new Error(
       `Asset ${raw.sys.id} no longer matches the requested file metadata.`
     );
@@ -243,11 +245,9 @@ export const verifyCreationVersion = (
     original !== null &&
     version === original + 1 &&
     sys.publishedVersion === original;
-  if (!(
-    version === (original ?? 1) ||
-    processingFinished ||
-    publishingFinished
-  )) {
+  if (
+    !(version === (original ?? 1) || processingFinished || publishingFinished)
+  ) {
     throw new Error(
       `${resource.id} changed outside this creation. Read it in Contentful before recovery; no newer version will be blindly published.`
     );
