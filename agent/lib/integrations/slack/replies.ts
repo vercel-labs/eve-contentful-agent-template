@@ -3,28 +3,29 @@ import type { SlackRendererEvents } from "eve/channels/slack";
 import { visualizationReceipts } from "./visualizations/receipts";
 
 /**
- * Coordinate Slack replies after tables and charts.
+ * Coordinate Slack replies after model messages and tool calls.
  *
- * @remarks eve's default renderer shows narration in the thread status and posts
- * ordinary replies. Successful table/chart delivery suppresses the turn's final
- * prose only if the turn has no failed visualization attempts. Later turns
- * retain ordinary replies. Delivery failures propagate rather than triggering a
- * potentially duplicate post.
+ * @remarks eve's default renderer buffers intermediate narration for typing
+ * status and posts ordinary replies. Successful
+ * table/chart delivery suppresses final prose only if the turn has no failed
+ * visualization attempts. Later turns retain ordinary replies. Delivery
+ * failures propagate rather than triggering a potentially duplicate post.
  */
 export const replyEvents = {
-  "content.completed"(event, _ctx, next) {
+  async "content.completed"(event, _ctx, renderNext) {
     if (event.data.phase !== "reply" || event.data.kind !== "text") {
-      return next();
+      await renderNext();
+      return;
     }
     const receipt = visualizationReceipts.get();
     if (
-      receipt &&
+      receipt !== null &&
       receipt.turnId === event.scope?.turnId &&
       receipt.posted &&
       !receipt.failed
     ) {
       return;
     }
-    return next();
+    await renderNext();
   },
 } satisfies SlackRendererEvents;

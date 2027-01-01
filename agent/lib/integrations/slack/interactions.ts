@@ -18,7 +18,7 @@ import { isObject, isString } from "../../values";
 interface InteractionDetails {
   /** Block Kit blocks for the message, at most 50. */
   blocks: unknown[];
-  /** Runs only after Slack has confirmed delivery, and again on a replay with the saved message ID. */
+  /** Runs after Slack confirms the preview and eve successfully renders this request's controls, including on leader replay. */
   onPosted?: (messageId: string) => void;
   /** Notification and accessibility text for the message. */
   text: string;
@@ -45,7 +45,7 @@ export interface SlackInteractionsConfig {
 }
 
 const deliveries = defineState<Record<string, string>>(
-  "slack.interaction-details-deliveries",
+  "slack.input-request-deliveries",
   () => ({})
 );
 
@@ -130,13 +130,14 @@ const batchOf = (view: SessionView, request: Interaction): Interaction[] => {
  * @param request - Open approval or question whose details to deliver.
  * @param details - Hook that returns the details, or undefined when the request has none.
  * @param thread - Slack thread the details post to.
+ * @returns A checkpoint to run after this request's native controls render, or undefined when no details apply.
  * @throws {@link Error} When the details exceed Slack's block limit or Slack doesn't confirm delivery.
  */
 const deliverDetails = async (
   request: Interaction,
   details: NonNullable<SlackInteractionsConfig["details"]>,
   thread: SlackThread
-): Promise<void> => {
+): Promise<(() => void) | undefined> => {
   const presentation = await details(request);
   if (!presentation) {
     return;
@@ -144,8 +145,7 @@ const deliverDetails = async (
   const { interactionId } = request;
   const delivered = deliveries.get()[interactionId];
   if (delivered) {
-    presentation.onPosted?.(delivered);
-    return;
+    return () => presentation.onPosted?.(delivered);
   }
   if (presentation.blocks.length > 50) {
     throw new Error(
@@ -161,11 +161,12 @@ const deliverDetails = async (
       "Could not confirm delivery of the Slack interaction details."
     );
   }
-  deliveries.update((current) => ({
-    ...current,
-    [interactionId]: posted.id,
-  }));
-  presentation.onPosted?.(posted.id);
+  deliveries.update((current) =>
+    Object.fromEntries(
+      [...Object.entries(current), [interactionId, posted.id]].slice(-50)
+    )
+  );
+  return () => presentation.onPosted?.(posted.id);
 };
 
 /**
@@ -173,50 +174,72 @@ const deliverDetails = async (
  *
  * @param config - Optional details and labels for requests such as Contentful publication plans.
  * @returns A renderer that wraps eve's default interaction rendering.
- * @remarks eve posts the controls for every request opened in the same step while it handles the first of them, so each event delivers the details of every open request from its step before handing on, and a failed delivery stops eve's controls for that group. Saved deliveries keep each details message to one post. eve remains responsible for signed responder authentication, answer admission, and updating its cards once a request is answered or ends. Details messages stay in the thread as a record of what was asked.
+ * @remarks Each event delivers the details of every open request from its step before handing on. Only successful native rendering of a request's controls checkpoints its preview; eve's nonleader events are no-ops, not retries of failed controls. Recovery requires replaying the batch leader, reusing saved preview deliveries, or cancelling and asking for approval again. eve remains responsible for signed responder authentication, answer admission, and updating its cards once a request is answered or ends. Details messages stay in the thread as a record of what was asked.
  */
 export const createInteractionRenderer = (
   config: SlackInteractionsConfig = {}
-): SlackRenderer => ({
-  events: {
-    async "interaction.opened"(event, ctx, next) {
-      const { details } = config;
-      if (
-        !details ||
-        event.data.request.kind === "sign-in" ||
-        !("thread" in ctx.channel)
-      ) {
-        return next();
-      }
-      const current = interaction(ctx.view, event.data.interactionId);
-      if (!current) {
-        return next();
-      }
-      // Sequential, as the pre-1.0 renderer posted, so details post in the order eve opened the requests.
-      for await (const request of batchOf(ctx.view, current)) {
-        await deliverDetails(request, details, ctx.channel.thread);
-      }
-      return next();
-    },
-  },
-  interactionCard(card, renderDefault) {
-    const labels = config.labels?.(card.interaction);
-    if (!labels) {
-      return renderDefault(card);
-    }
-    const parts = renderDefault({
-      ...card,
-      interaction: relabelRequest(card.interaction, labels),
-    });
-    if (card.interaction.status !== "open") {
-      return parts;
-    }
-    return {
-      ...parts,
-      controls: {
-        ...parts.controls,
-        blocks: relabelBlocks(parts.controls.blocks, labels),
+): SlackRenderer => {
+  const rendering = new WeakMap<SessionView, Set<string>>();
+  return {
+    events: {
+      async "interaction.opened"(event, ctx, renderNext) {
+        const { details } = config;
+        if (
+          !details ||
+          event.data.request.kind === "sign-in" ||
+          !("thread" in ctx.channel)
+        ) {
+          return renderNext();
+        }
+        const current = interaction(ctx.view, event.data.interactionId);
+        if (!current) {
+          throw new Error("Could not read the pending Slack interaction.");
+        }
+        const confirmations = new Map<string, () => void>();
+        for await (const request of batchOf(ctx.view, current)) {
+          const confirm = await deliverDetails(
+            request,
+            details,
+            ctx.channel.thread
+          );
+          if (confirm) {
+            confirmations.set(request.interactionId, confirm);
+          }
+        }
+        // A nonleader's next() is a no-op. Native interactionCard visits identify
+        // the requests this invocation actually renders, without reading private state.
+        const rendered = new Set<string>();
+        rendering.set(ctx.view, rendered);
+        try {
+          await renderNext();
+          for (const id of rendered) {
+            confirmations.get(id)?.();
+          }
+        } finally {
+          rendering.delete(ctx.view);
+        }
       },
-    };
-  },
-});
+    },
+    interactionCard(card, renderDefault) {
+      rendering.get(card.view)?.add(card.interaction.interactionId);
+      const labels = config.labels?.(card.interaction);
+      if (!labels) {
+        return renderDefault(card);
+      }
+      const parts = renderDefault({
+        ...card,
+        interaction: relabelRequest(card.interaction, labels),
+      });
+      if (card.interaction.status !== "open") {
+        return parts;
+      }
+      return {
+        ...parts,
+        controls: {
+          ...parts.controls,
+          blocks: relabelBlocks(parts.controls.blocks, labels),
+        },
+      };
+    },
+  };
+};

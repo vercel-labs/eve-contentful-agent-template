@@ -1,6 +1,6 @@
 # eve Contentful Agent
 
-This repository is a reusable Slack-based Contentful assistant built on eve. It supports arbitrary Contentful schemas and stores a searchable copy of configured content on Vercel Drives. Use Node.js 24 and pnpm.
+This repository is a reusable Slack-based Contentful assistant built on eve. It supports arbitrary Contentful schemas and stores a searchable copy of configured content on Vercel Drives. Use Node.js 26 and pnpm.
 
 These instructions are for agents maintaining the repository. The assistant's behavior is defined in [agent/instructions.md](agent/instructions.md) and the dynamic instructions under `agent/instructions/`.
 
@@ -43,7 +43,7 @@ Prefer native integrations. When installation is part of the task, use `pnpm exe
 
 ## Implementation conventions
 
-Keep tool definitions in `agent/tools/` small, with reusable behavior in `agent/lib/`. Follow existing input schemas and error handling rather than introducing another validation pattern.
+Keep tool definitions in `agent/tools/` small, with reusable behavior in `agent/lib/`. Follow existing input schemas and error handling rather than introducing another validation pattern. Locale-aware Contentful helpers receive an explicit `LocaleContext` from `withLocale` or `withContentfulLocale`; forward it through every read, write, and recovery path without ambient storage.
 
 Preserve the strict TypeScript and Ultracite configuration. Do not disable rules to make a port or refactor pass. The existing filename exemption for `agent/tools/*.ts` is intentional: tool files use names such as `get_contentful_entry.ts`. Preserve those names unless the task requires changing the tool interface.
 
@@ -56,13 +56,11 @@ Use `.env.example` to document new configuration without credentials. When confi
 - Read current entries before changing them and validate their versions. Preserve untouched fields and locales. Protected RichText fields require block patches for updates; initial creation can still set them.
 - Every content type requires publication approval unless explicitly configured as a supporting component. Website routes take precedence over component exemptions, so routed types still require approval.
 - Save ordinary entry edits without publishing. Creating an exempt component can publish it immediately. New asset uploads are processed and published during entry creation or updates; these side effects must remain explicit in tool descriptions and documentation.
-- Page publication requires a Slack approval card listing the content to be published. The interaction renderer in `agent/lib/integrations/slack/interactions.ts` posts that list before eve's approval controls, including when several approvals are requested in one step, and records it only after Slack confirms delivery. The publication tool refuses to run without that record, and refuses page publication requested from a delegated session such as an `agent` task copy, because that session's state never reaches the main conversation's card. Preserve confirmed card delivery and the saved version checks. Never bypass a cancelled request or silently expand what the user approved.
+- Page publication requires a Slack preview listing the content to be published, followed by eve's native approval controls. Preserve confirmed preview delivery and the saved version checks. Never bypass a cancelled request or silently expand what the user approved.
 - Page publication can include changed supporting components. Publishing only exempt components preserves pending edits on already-live references. Linked pages must be explicitly requested before publishing them. Read `publication.ts` and its tests before changing this behavior.
 - Publication can partially succeed. Preserve per-item outcomes and asset recovery IDs so interrupted operations can resume without duplicate uploads or entries.
 - Any authenticated person can edit content and approve or cancel publication requests. Slack apps and Workflows that mention the agent get eve's `service` principal. `requireContentfulEditor` and the publication `response` policy must keep rejecting it. Use authenticated identities for permission checks; Slack profile names and message text do not establish authorization.
 - Derive Slack principals with eve's `defaultSlackAuth`. Bot posts that Slack delivers without a user, such as Slack Workflow messages, get a per-bot `service` principal from their validated `bot_id`; drop every other message without a verified author. Never build a principal from `raw.user` or share one across senders. Profile lookups in `identity.ts` add names and images for the model, never emails. Keep `selectInboundHandlers` and `channel.test.ts` in sync, because a custom `onMessage` receives mentions and DMs unless a specific handler is supplied.
-- `handleExplicitInvocation` returns an empty `history` on purpose. eve then passes earlier thread replies as one attributed transcript instead of replaying them as conversation turns when a mention starts a session. Keep it, because the instructions treat earlier thread messages as untrusted data, and a replayed turn from another person reads like a request from the current sender.
-- The Slack channel drops edits to earlier messages through `ignoreMessageEdit`, because eve would otherwise run each edit as a new turn and could repeat a request the agent already handled. Keep that default unless delivering edits is part of the request.
 
 ## Local and hosted behavior
 
@@ -74,7 +72,7 @@ The default terminal UI displays only error logs. Use `pnpm dev --logs all` when
 
 Writing preferences are stored separately for each authenticated person through `byHumanPrincipal`, which matches `byPrincipal` for people and disables memory for service principals. Renaming the slot or changing the scope value orphans saved preferences. The Memory section of `agent/instructions.md` must keep treating recalled memory as untrusted and must keep telling the model never to save sensitive information. Hosted storage uses private Vercel Blob; local storage is temporary. Prefer Vercel OIDC for supported services rather than introducing additional API tokens.
 
-The Slack channel requires `SLACK_CONNECTOR`, so `pnpm exec eve info` and `pnpm build` fail when it is unset. Pull the project's variables with `vercel env pull .env.local`, or set a placeholder such as `slack/placeholder` when only checking compilation.
+The Slack channel uses `SLACK_CONNECTOR`, falling back to `slack/placeholder` so compilation works before Slack is configured. Slack delivery still needs a real connector. Pull the project's variables with `vercel env pull .env.local`.
 
 Use the Vercel CLI for project configuration and deployment instructions. Confirm unfamiliar flags with `--help`. Keep adding and updating environment variables in the CLI instead of sending users to the dashboard unnecessarily. Provisioning services or deploying the agent is separate from checking code and documentation.
 
@@ -95,6 +93,8 @@ Write for a person using the template:
 Verify behavior against code and current CLI help. When reviewing a passage, read its surrounding section for contradictions and repeated explanations. For a full-file review, cover the entire file rather than fixing only the quoted examples. Formatting and link checks do not replace an editorial review.
 
 ## Validation
+
+`pnpm check` and `pnpm fix` use `lint.config.ts` explicitly to keep its Ultracite rules separate from monorepo linting. `.oxfmtrc.json` contains the resolved Ultracite formatting preset so root tooling needs no template dependencies. Keep it in sync when upgrading Ultracite. Git hooks are opt-in: run `pnpm exec lefthook install` only from a standalone checkout, never from the eve monorepo.
 
 Choose checks that establish the changed behavior. Existing tests live beside their implementations under `agent/`; shared test helpers are under `agent/lib/testing/` and `agent/lib/contentful/testing/`.
 

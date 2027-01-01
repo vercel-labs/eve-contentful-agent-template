@@ -25,10 +25,10 @@ const usesMirrorSql = defineState<boolean>(
 const hosted = () => process.env.VERCEL === "1";
 
 /**
- * Reports whether a call loads the SQL skill.
+ * Reports whether a model step asks to load the SQL skill.
  *
- * @param event - One call the model requested.
- * @returns True when the call loads {@link MIRROR_SQL_SKILL}.
+ * @param event - Actions requested by one model step.
+ * @returns True when any requested action loads {@link MIRROR_SQL_SKILL}.
  */
 const requestsMirrorSql = (event: HookEvent<"call.requested">): boolean =>
   event.data.capability.kind === "skill" &&
@@ -40,9 +40,9 @@ interface WarmContext {
 }
 
 /**
- * Records SQL use and warms the sandbox when a call loads the SQL skill.
+ * Records SQL use and warms the sandbox when a step loads the SQL skill.
  *
- * @param event - One call the model requested.
+ * @param event - Actions requested by one model step.
  * @param ctx - Context providing the session's sandbox.
  * @remarks SQL is about to run, so waking the sandbox now overlaps the warm-up with the model writing its query.
  */

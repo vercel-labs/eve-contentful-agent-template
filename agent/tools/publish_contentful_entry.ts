@@ -15,7 +15,7 @@ import { withLocale } from "../lib/contentful/tool-locale";
 /**
  * Publishes a frozen Contentful dependency plan after the applicable human approval.
  *
- * @remarks Any authenticated user can approve. Batches containing pages require a delivered Slack plan, so a delegated session such as an `agent` task copy can't request them; explicit component-only batches may proceed immediately.
+ * @remarks Any authenticated user can approve. Batches containing pages require a delivered Slack plan from the main conversation, not a delegated session; explicit component-only batches may proceed immediately.
  */
 export default defineTool({
   approval: {
@@ -24,15 +24,15 @@ export default defineTool({
         await requireContentfulEditor({ session });
         const plan = await withContentfulLocale(
           contentfulPublishInputSchema.parse(toolInput).space,
-          () => getOrPrepareContentfulPublication(callId, toolInput)
+          (localeContext) =>
+            getOrPrepareContentfulPublication(callId, toolInput, localeContext)
         );
         if (!plan.requiresApproval) {
           return "not-applicable";
         }
-        // A delegated copy keeps its own state, so the main conversation's Slack card could never record this plan.
         if (session.parent) {
           throw new Error(
-            "Publishing pages needs a Slack approval card, which only the main conversation can show. Ask for publication there."
+            "Request page publication from the main conversation, not a delegated task, so its Slack preview can be delivered."
           );
         }
         if (!slackThreadFromSession({ session })) {
@@ -72,10 +72,16 @@ export default defineTool({
    * @param input - Validated publication roots and the exact versions the caller read.
    * @param ctx - Authenticated tool context carrying cancellation and session identity.
    * @returns Ordered publication outcomes, including resources left untouched after a failure.
+   * @param localeContext - Explicit locale selection and per-operation schema cache.
    */
-  execute: withLocale(async (input, ctx) => {
+  execute: withLocale(async (input, ctx, localeContext) => {
     await requireContentfulEditor(ctx);
-    return publishPlannedContentfulEntries(ctx.callId, input, ctx.abortSignal);
+    return publishPlannedContentfulEntries(
+      ctx.callId,
+      input,
+      ctx.abortSignal,
+      localeContext
+    );
   }),
   inputSchema: contentfulPublishInputSchema,
   toModelOutput(output: ContentfulPublicationOutcome) {

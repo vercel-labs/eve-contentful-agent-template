@@ -1,15 +1,8 @@
-import type { SlackRenderNext, SlackThread } from "eve/channels/slack";
-import { interaction } from "eve/events";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { Interaction } from "eve/events";
+import { beforeEach, describe, expect, it } from "vitest";
 
 import publishTool from "../../tools/publish_contentful_entry";
-import { createInteractionRenderer } from "../integrations/slack/interactions";
 import { approvalContext, toolContext } from "../testing/session";
-import {
-  interactionFixture,
-  rendererContext,
-  slackEventContext,
-} from "../testing/slack";
 import { installTestState, testState } from "../testing/state";
 import { isCallable } from "../values";
 import { contentfulPublicationInteractions } from "./publication-input";
@@ -24,10 +17,14 @@ if (!policy || !("request" in policy) || !isCallable(policy.request)) {
   throw new Error("Publication requires a request policy.");
 }
 const { request } = policy;
-const fixture = () =>
-  interactionFixture({
-    call: { callId: "call-1", input, name: "publish_contentful_entry" },
-  });
+const approval: Interaction = {
+  call: { callId: "call-1", input, name: "publish_contentful_entry" },
+  interactionId: "approval-1",
+  request: { kind: "approval", prompt: "Approve publication?" },
+  status: "open",
+  stepIndex: 0,
+  turnId: "turn-1",
+};
 const seed = () =>
   createCmaFake({
     entries: [
@@ -41,89 +38,56 @@ const seed = () =>
       },
     ],
   });
-const deliver = (post: SlackThread["post"]) => {
-  const handler = createInteractionRenderer(contentfulPublicationInteractions)
-    .events?.["interaction.opened"];
-  if (!handler) {
-    throw new Error("The renderer must handle interaction.opened.");
-  }
-  const { event, view } = fixture();
-  const next = vi.fn<SlackRenderNext<"interaction.opened">>(() =>
-    Promise.resolve()
-  );
-  const ctx = {
-    ...rendererContext(slackEventContext({ thread: { post } })),
-    view,
-  };
-  return { next, run: () => handler(event, ctx, next) };
-};
-
 beforeEach(() => testState.reset());
 
 describe("publication card delivery", () => {
-  it("lists the saved scope and unlocks publication only after confirmed delivery", async () => {
+  it("denies delegated page publication but permits an explicit component-only batch", async () => {
+    const cma = seed();
+    const ctx = approvalContext(input);
+    const delegated = {
+      ...ctx,
+      session: {
+        ...ctx.session,
+        parent: {
+          callId: "parent-call",
+          rootSessionId: "root-session",
+          sessionId: "parent-session",
+          turn: { id: "parent-turn", sequence: 1 },
+        },
+      },
+    };
+    expect(await request(delegated)).toMatchObject({
+      reason: expect.stringContaining("main conversation"),
+      type: "denied",
+    });
+    const entry = cma.entries.get("entry");
+    if (!entry) {
+      throw new Error("Expected the seeded entry.");
+    }
+    entry.sys.contentType = link("codeBlock", "ContentType");
+    testState.reset();
+    expect(await request(delegated)).toBe("not-applicable");
+    expect(cma.writes()).toHaveLength(0);
+  });
+  it("lists the saved scope and checkpoints publication through its delivery callback", async () => {
     const cma = seed();
     expect(await request(approvalContext(input))).toBe("user-approval");
     await expect(publishTool.execute(input, toolContext())).rejects.toThrow(
       "not been shown"
     );
 
-    const post = vi.fn<SlackThread["post"]>(
-      async () => await { id: "card-ts", raw: { ok: true } }
-    );
-    const { next, run } = deliver(post);
-    await run();
-
-    expect(post).toHaveBeenCalledOnce();
-    expect(JSON.stringify(post.mock.calls[0]?.[0])).toContain("Example entry");
-    expect(next).toHaveBeenCalledOnce();
+    const details = await contentfulPublicationInteractions.details?.(approval);
+    expect(JSON.stringify(details?.blocks)).toContain("Example entry");
     expect(cma.writes()).toHaveLength(0);
+    await expect(publishTool.execute(input, toolContext())).rejects.toThrow(
+      "not been shown"
+    );
+    details?.onPosted?.("card-ts");
 
     expect(await publishTool.execute(input, toolContext())).toMatchObject({
       complete: true,
     });
     expect(cma.writes()).toHaveLength(1);
-  });
-
-  it.each([
-    { id: "", raw: { ok: true } },
-    { id: "card-ts", raw: { ok: false } },
-  ])(
-    "keeps publication blocked after unconfirmed delivery %j",
-    async (result) => {
-      const cma = seed();
-      expect(await request(approvalContext(input))).toBe("user-approval");
-      const post = vi.fn<SlackThread["post"]>(async () => await result);
-      const { next, run } = deliver(post);
-
-      await expect(run()).rejects.toThrow("Could not confirm delivery");
-      expect(post).toHaveBeenCalledOnce();
-      expect(next).not.toHaveBeenCalled();
-      await expect(publishTool.execute(input, toolContext())).rejects.toThrow(
-        "not been shown"
-      );
-      expect(cma.writes()).toHaveLength(0);
-    }
-  );
-});
-
-describe("publication approval labels", () => {
-  it("labels only publication approvals Publish and Cancel", () => {
-    const { event, view } = fixture();
-    const publication = interaction(view, event.data.interactionId);
-    if (!publication) {
-      throw new Error("The fixture must record the interaction.");
-    }
-    expect(contentfulPublicationInteractions.labels?.(publication)).toEqual({
-      approve: "Publish",
-      deny: "Cancel",
-    });
-    expect(
-      contentfulPublicationInteractions.labels?.({
-        ...publication,
-        call: { ...publication.call, callId: "call-2", name: "other_tool" },
-      })
-    ).toBeUndefined();
   });
 });
 
